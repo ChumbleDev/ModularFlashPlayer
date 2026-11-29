@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 pub mod types;
 pub mod ifaces;
 pub mod flash;
+pub mod files;
 use types::*;
 
 // ---------------------------------------------------------------- resources
@@ -224,10 +225,18 @@ pub fn run_plugin(path: &str, swf: &str, w: u32, h: u32, params: Vec<(String, St
     // Forward IPC to the scheduler.
     std::thread::spawn(move || {
         while let Ok(e) = rx.recv() {
+            // File replies unblock a plugin thread that may be the main thread's peer: bypass the queue.
+            if let Event::Msg(HostToWorker::FileReply { id, result, handle, info, entries }) = e {
+                files::deliver(id, (result, handle, info, entries));
+                continue;
+            }
             post(0, Task::Event(e));
         }
     });
 
+    if std::env::var_os("MFP_SELFTEST").is_some() {
+        files::selftest();
+    }
     let inst = 1;
     st().inst.insert(inst, Inst { w: w as i32, h: h as i32, g2d: 0, input_classes: 0, focus: false });
     let mut args: Vec<(String, String)> = vec![

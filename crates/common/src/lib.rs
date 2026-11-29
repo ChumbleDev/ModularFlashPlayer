@@ -31,8 +31,25 @@ pub enum HostToWorker {
     UrlData { id: u32, data: Vec<u8> },
     /// `error` is 0 on clean EOF, otherwise a PP_Error code.
     UrlEnd { id: u32, error: i32 },
+    /// Answer to a `WorkerToHost::File` request.
+    FileReply { id: u32, result: i32, handle: u64, info: Option<FileInfo>, entries: Vec<(String, bool)> },
     Shutdown,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub enum FileOp {
+    /// `flags`: PP_FileOpenFlags (1 read, 2 write, 4 create, 8 truncate, 16 exclusive).
+    Open { path: String, flags: i32 },
+    Rename { from: String, to: String },
+    Delete { path: String, recursive: bool },
+    CreateDir { path: String },
+    Query { path: String },
+    List { path: String },
+    CreateTemp,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default)]
+pub struct FileInfo { pub size: i64, pub is_dir: bool, pub created: f64, pub accessed: f64, pub modified: f64 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseKind { Down, Up, Move, Enter, Leave }
@@ -45,6 +62,8 @@ pub enum WorkerToHost {
     Frame { width: u32, height: u32 },
     UrlRequest { id: u32, method: String, url: String, headers: String, body: Vec<u8> },
     UrlClose { id: u32 },
+    /// Persistent-storage request; paths are relative to the broker's private data dir.
+    File { id: u32, op: FileOp },
     Cursor(u32),
     /// Interleaved stereo s16le audio from the plugin.
     Audio { rate: u32, data: Vec<u8> },

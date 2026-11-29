@@ -58,9 +58,14 @@ Debugging: `--probe` runs headless and exits after the first non-blank frame
 Working: sandbox launch, plugin load/init with both Adobe Flash and CleanFlash,
 URLLoader via the broker, Graphics2D rendering to the window, input events.
 
+Persistent storage (`PPB_Flash_File_ModuleLocal;3`, used for Flash shared objects) is
+brokered: the worker sends a *relative* path, the broker confines it to
+`%LOCALAPPDATA%\ModularFlashPlayer\FlashData` (rejecting `..`, drive letters, device
+names), enforces a 256 MB quota, opens the file itself and duplicates the handle into the
+worker. Verified end to end with `MFP_SELFTEST`; not yet exercised by a real SWF.
+
 Audio is shipped over the pipe and played by the broker via waveOut (written, but only
 smoke-tested without a sound-producing SWF).
 
-TODO: persistent storage via broker-duplicated handles (Flash_File_ModuleLocal),
 fullscreen, clipboard through a broker prompt, text input/IME, cursors,
 Flash_MessageLoop, Graphics3D (Stage3D), win32k lockdown, LPAC.

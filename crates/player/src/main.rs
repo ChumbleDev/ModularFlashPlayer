@@ -1,6 +1,7 @@
 mod audio;
 mod broker;
 mod sandbox;
+mod storage;
 mod window;
 
 use std::path::PathBuf;

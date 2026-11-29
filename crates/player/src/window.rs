@@ -85,6 +85,7 @@ fn drain(hwnd: HWND) {
                     unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
                 WorkerToHost::UrlRequest { id, method, url, headers, body } => crate::broker::handle_url_request(&st.shared, &st.base, id, method, url, headers, body),
+                WorkerToHost::File { id, op } => crate::broker::handle_file_request(&st.shared, id, op),
                 WorkerToHost::Audio { rate, data } => st.audio.play(rate, &data),
                 WorkerToHost::Exited(c) => {
                     st.code = c;

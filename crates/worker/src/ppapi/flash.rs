@@ -21,12 +21,13 @@ pub fn lookup(name: &str) -> *const c_void {
         "PPB_URLUtil(Dev);0.7" => &URLUTIL as *const _ as _,
         "PPB_FlashFullscreen;1.0" => &FULLSCREEN as *const _ as _,
         "PPB_Flash_Clipboard;5.1" => &CLIPBOARD as *const _ as _,
+        "PPB_Flash_File_ModuleLocal;3" => super::files::table(),
         "PPB_Flash;13.0" => &FLASH as *const _ as _,
         // Present so the plugin initialises, but every entry fails/returns 0.
         // Device-ish features (mic, camera, file chooser, raw sockets, fonts) stay unavailable.
         "PPB_AudioInput(Dev);0.4" | "PPB_AudioInput(Dev);0.3" | "PPB_BrowserFont_Trusted;1.0" | "PPB_Buffer(Dev);0.4"
         | "PPB_CharSet(Dev);0.4" | "PPB_Crypto(Dev);0.1" | "PPB_CursorControl(Dev);0.4" | "PPB_FileChooser(Dev);0.6"
-        | "PPB_FileChooserTrusted;0.6" | "PPB_FileRef;1.2" | "PPB_Flash_File_FileRef;2" | "PPB_Flash_File_ModuleLocal;3"
+        | "PPB_FileChooserTrusted;0.6" | "PPB_FileRef;1.2" | "PPB_Flash_File_FileRef;2" 
         | "PPB_Flash_FontFile;0.2" | "PPB_Flash_Menu;0.2" | "PPB_IMEInputEvent(Dev);0.2" | "PPB_NetAddress_Private;1.1"
         | "PPB_TCPSocket_Private;0.5" | "PPB_UDPSocket_Private;0.4" | "PPB_TextInput(Dev);0.2" | "PPB_URLLoaderTrusted;0.3"
         | "PPB_VideoCapture(Dev);0.3" | "PPB_Graphics3D;1.0" | "PPB_OpenGLES2;1.0" | "PPB_OpenGLES2ChromiumMapSub;1.0" => STUB.as_ptr() as _,

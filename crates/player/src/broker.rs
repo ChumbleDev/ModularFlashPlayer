@@ -18,6 +18,8 @@ use windows_sys::Win32::System::Threading::WaitForSingleObject;
 pub struct Shared {
     pub shm: *mut u8,
     pub out: Arc<Mutex<File>>,
+    /// Worker process handle (for duplicating file handles into it).
+    pub worker: usize,
 }
 
 /// Cloneable sender used by helper threads.
@@ -98,6 +100,7 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
     }
     let shared = Arc::new(Shared {
         shm: shm.Value as *mut u8,
+        worker: sb.process as usize,
         out: Arc::new(Mutex::new(unsafe { File::from_raw_handle(h2w_w as RawHandle) })),
     });
     let mut from_worker = unsafe { File::from_raw_handle(w2h_r as RawHandle) };
@@ -133,6 +136,7 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
                     break;
                 }
                 Ok(WorkerToHost::UrlRequest { id, method, url, headers, body }) => handle_url_request(&shared, &swf_base(&swf_url), id, method, url, headers, body),
+                Ok(WorkerToHost::File { id, op }) => handle_file_request(&shared, id, op),
                 Ok(WorkerToHost::Frame { width, height }) => {
                     let px = unsafe { std::slice::from_raw_parts(shared.shm, (width * height * 4) as usize) };
                     let c = ((height / 2) * width + width / 2) as usize * 4;
@@ -316,6 +320,10 @@ fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
     v.extend_from_slice(&[0; 24]);
     v.extend_from_slice(px);
     let _ = std::fs::write(path, v);
+}
+
+pub fn handle_file_request(shared: &Shared, id: u32, op: FileOp) {
+    shared.send(&crate::storage::handle(shared.worker as HANDLE, id, op));
 }
 
 pub fn handle_url_request(shared: &Shared, base: &Option<PathBuf>, id: u32, method: String, url: String, headers: String, body: Vec<u8>) {
