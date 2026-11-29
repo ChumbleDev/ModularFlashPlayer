@@ -1,0 +1,4 @@
+/target
+# Flash binaries are not redistributable; keep them local.
+/resources/
+*.crdownload

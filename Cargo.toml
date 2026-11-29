@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/common", "crates/worker", "crates/player"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+bincode = "1.3"
+
+[workspace.dependencies.windows-sys]
+version = "0.60"
+
+[profile.release]
+opt-level = 2
+debug = 1

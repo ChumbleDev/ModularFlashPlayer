@@ -1,0 +1,3 @@
+[target.x86_64-pc-windows-msvc]
+# Static CRT: the sandboxed worker must not depend on anything outside System32.
+rustflags = ["-C", "target-feature=+crt-static"]
