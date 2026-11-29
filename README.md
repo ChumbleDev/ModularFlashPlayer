@@ -62,7 +62,9 @@ Persistent storage (`PPB_Flash_File_ModuleLocal;3`, used for Flash shared object
 brokered: the worker sends a *relative* path, the broker confines it to
 `%LOCALAPPDATA%\ModularFlashPlayer\FlashData` (rejecting `..`, drive letters, device
 names), enforces a 256 MB quota, opens the file itself and duplicates the handle into the
-worker. Verified end to end with `MFP_SELFTEST`; not yet exercised by a real SWF.
+worker. Verified with `samples/shared_object.swf` (hand-assembled ActionScript 2 that saves a
+SharedObject): `tools/test_persistence.ps1` runs it twice per plugin and checks run 1 is red,
+run 2 green. Passes on both Adobe Flash and CleanFlash.
 
 Audio is shipped over the pipe and played by the broker via waveOut (written, but only
 smoke-tested without a sound-producing SWF).

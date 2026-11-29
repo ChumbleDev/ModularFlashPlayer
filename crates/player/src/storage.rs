@@ -80,6 +80,16 @@ fn err(e: &std::io::Error) -> i32 {
 }
 
 pub fn handle(worker: HANDLE, id: u32, op: FileOp) -> HostToWorker {
+    let r = handle_inner(worker, id, op.clone());
+    if let HostToWorker::FileReply { result, .. } = &r {
+        if std::env::var_os("MFP_TRACE").is_some() {
+            eprintln!("[storage] {op:?} -> {result}");
+        }
+    }
+    r
+}
+
+fn handle_inner(worker: HANDLE, id: u32, op: FileOp) -> HostToWorker {
     let root = data_dir();
     let mut reply = HostToWorker::FileReply { id, result: 0, handle: 0, info: None, entries: vec![] };
     let HostToWorker::FileReply { result, handle, info, entries, .. } = &mut reply else { unreachable!() };
@@ -125,7 +135,8 @@ pub fn handle(worker: HANDLE, id: u32, op: FileOp) -> HostToWorker {
             if let Err(e) = r { *result = err(&e); }
         }
         FileOp::CreateDir { path } => {
-            if let Err(e) = fs::create_dir(path!(path)) { *result = err(&e); }
+            let p = path!(path);
+            if p.is_dir() { /* already exists: Flash treats an error here as "storage unavailable" */ } else if let Err(e) = fs::create_dir_all(&p) { *result = err(&e); }
         }
         FileOp::Query { path } => match fs::metadata(path!(path)) {
             Ok(m) => *info = Some(FileInfo { size: m.len() as i64, is_dir: m.is_dir(), created: secs(m.created()), accessed: secs(m.accessed()), modified: secs(m.modified()) }),
