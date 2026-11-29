@@ -50,6 +50,10 @@ Verify the sandbox yourself: `MFP_SELFTEST=<some user file> modular-flash-player
 makes the worker try to read that file, write to the profile and `C:\Windows`, open a
 socket and spawn a process, and reports what was blocked.
 
+`resources/swfs/test.swf` (a compressed SWF6 "UltraSounds" vector animation) renders and
+animates on both plugins with no crashes. Visual check: `MFP_PROBE_FRAMES=40 MFP_DUMP_BMP=f.bmp
+modular-flash-player --probe x.swf`, then `python tools/bmp2png.py f.bmp f.png`.
+
 Debugging: `--probe` runs headless and exits after the first non-blank frame
 (`MFP_DUMP_BMP=out.bmp` saves it); `MFP_TRACE=1` logs every PPB call.
 

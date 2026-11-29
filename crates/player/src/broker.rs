@@ -128,6 +128,7 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
 
     let code = if probe {
         let code;
+        let mut frames = 0u32;
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)) {
                 Ok(WorkerToHost::Log(s)) => println!("[worker] {s}"),
@@ -140,8 +141,10 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
                 Ok(WorkerToHost::Frame { width, height }) => {
                     let px = unsafe { std::slice::from_raw_parts(shared.shm, (width * height * 4) as usize) };
                     let c = ((height / 2) * width + width / 2) as usize * 4;
-                    println!("[probe] frame {width}x{height}, centre BGRA = {:?}", &px[c..c + 4]);
-                    if px[c..c + 4] == [255, 255, 255, 255] { continue; }
+                    if frames % 20 == 0 || std::env::var_os("MFP_PROBE_FRAMES").is_none() { println!("[probe] frame #{frames} {width}x{height}, centre BGRA = {:?}", &px[c..c + 4]); }
+                    frames += 1;
+                    let want: Option<u32> = std::env::var("MFP_PROBE_FRAMES").ok().and_then(|v| v.parse().ok());
+                    if want.map_or(px[c..c + 4] == [255, 255, 255, 255], |n| frames < n) { continue; }
                     if let Ok(path) = std::env::var("MFP_DUMP_BMP") {
                         write_bmp(&path, width, height, px);
                     }
