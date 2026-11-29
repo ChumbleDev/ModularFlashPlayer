@@ -117,6 +117,18 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
                     code = c;
                     break;
                 }
+                Ok(WorkerToHost::UrlRequest { id, url, .. }) => handle_url_request(&shared, &swf_base(&swf_url), id, url),
+                Ok(WorkerToHost::Frame { width, height }) => {
+                    let px = unsafe { std::slice::from_raw_parts(shared.shm, (width * height * 4) as usize) };
+                    let c = ((height / 2) * width + width / 2) as usize * 4;
+                    println!("[probe] frame {width}x{height}, centre BGRA = {:?}", &px[c..c + 4]);
+                    if px[c..c + 4] == [255, 255, 255, 255] { continue; }
+                    if let Ok(path) = std::env::var("MFP_DUMP_BMP") {
+                        write_bmp(&path, width, height, px);
+                    }
+                    code = 0;
+                    break;
+                }
                 Ok(_) => {}
                 Err(_) => {
                     println!("probe timeout");
@@ -156,18 +168,18 @@ fn swf_base(url: &str) -> Option<PathBuf> {
 pub fn serve_url(base: &Option<PathBuf>, url: &str) -> Result<Vec<u8>, i32> {
     if let Some(path) = url.strip_prefix("file:///") {
         let path = percent_decode(path);
-        let canon = std::fs::canonicalize(&path).map_err(|_| -2)?;
+        let canon = std::fs::canonicalize(&path).map_err(|_| -100)?;
         let canon_s = canon.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-        let root = base.as_ref().and_then(|b| std::fs::canonicalize(b).ok()).ok_or(-4)?;
+        let root = base.as_ref().and_then(|b| std::fs::canonicalize(b).ok()).ok_or(-7)?;
         let root_s = root.to_string_lossy().trim_start_matches(r"\\?\").to_string();
         if !canon_s.to_lowercase().starts_with(&root_s.to_lowercase()) {
-            return Err(-4); // PP_ERROR_NOACCESS
+            return Err(-7); // PP_ERROR_NOACCESS
         }
         let mut v = Vec::new();
-        File::open(&canon).and_then(|mut f| f.read_to_end(&mut v)).map_err(|_| -2)?;
+        File::open(&canon).and_then(|mut f| f.read_to_end(&mut v)).map_err(|_| -100)?;
         return Ok(v);
     }
-    Err(-4)
+    Err(-7)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -186,4 +198,37 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&o).into_owned()
+}
+
+fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
+    let mut v = Vec::with_capacity(54 + px.len());
+    v.extend_from_slice(b"BM");
+    v.extend_from_slice(&((54 + px.len()) as u32).to_le_bytes());
+    v.extend_from_slice(&[0; 4]);
+    v.extend_from_slice(&54u32.to_le_bytes());
+    v.extend_from_slice(&40u32.to_le_bytes());
+    v.extend_from_slice(&(w as i32).to_le_bytes());
+    v.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&32u16.to_le_bytes());
+    v.extend_from_slice(&[0; 24]);
+    v.extend_from_slice(px);
+    let _ = std::fs::write(path, v);
+}
+
+pub fn handle_url_request(shared: &Shared, base: &Option<PathBuf>, id: u32, url: String) {
+    match serve_url(base, &url) {
+        Ok(data) => {
+            shared.send(&HostToWorker::UrlResponse { id, status: 200, final_url: url, headers: String::new(), total: data.len() as i64 });
+            for c in data.chunks(256 * 1024) {
+                shared.send(&HostToWorker::UrlData { id, data: c.to_vec() });
+            }
+            shared.send(&HostToWorker::UrlEnd { id, error: 0 });
+        }
+        Err(e) => {
+            eprintln!("[broker] denied/failed URL {url} ({e})");
+            shared.send(&HostToWorker::UrlResponse { id, status: 404, final_url: url, headers: String::new(), total: 0 });
+            shared.send(&HostToWorker::UrlEnd { id, error: e });
+        }
+    }
 }

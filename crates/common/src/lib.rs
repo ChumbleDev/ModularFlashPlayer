@@ -46,6 +46,8 @@ pub enum WorkerToHost {
     UrlRequest { id: u32, method: String, url: String, headers: String, body: Vec<u8> },
     UrlClose { id: u32 },
     Cursor(u32),
+    /// Interleaved stereo s16le audio from the plugin.
+    Audio { rate: u32, data: Vec<u8> },
     Exited(i32),
 }
 

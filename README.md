@@ -1,2 +1,56 @@
-# ModularFlashPlayer
-A modular Flash Player.
+# Modular Flash Player
+
+A standalone Flash Player written in Rust (no Electron, no CEF). It loads any
+PPAPI Flash plugin (`pepflashplayer*.dll`) and runs the plugin in a sandboxed
+worker process; the player process acts as a small "browser" that owns the
+window, network and files.
+
+```
+ modular-flash-player.exe (broker)          mfp-worker.exe (sandboxed)
+ ├ window, input, GDI blit      <─ shared ─  ├ PPAPI host (PPB_* interfaces)
+ ├ URL/file policy + fetching   ── pipes ──> └ pepflashplayer.dll
+ └ spawns worker in sandbox
+```
+
+## Sandbox
+
+The worker is launched by `crates/player/src/sandbox.rs` with:
+
+* **AppContainer** with no capabilities: no network, no access to user files,
+  registry or other processes. Only the worker exe and the plugin DLL get a
+  read/execute ACE for the container SID.
+* **Job object**: kill-on-close, one process only (no child processes), UI
+  restrictions (clipboard, desktop, handles, display settings, ...), memory cap.
+* **Process mitigations**: child-process creation blocked, strict handle checks,
+  heap-termination-on-corruption, high-entropy ASLR, no remote/low-label images.
+* **Handle whitelist**: the worker inherits only its two pipes and framebuffer.
+* **Brokered I/O**: every URL the plugin wants goes to the broker, which applies
+  policy (currently `file://` only below the SWF's own folder). The clipboard,
+  navigation, microphone/camera, sockets and file dialogs are denied.
+
+`--win32k-lockdown` additionally blocks win32k syscalls, but current Flash DLLs
+fail to load with it, so it is opt-in. See *Status*.
+
+## Build & run
+
+```powershell
+cargo build --release
+.\target\release\modular-flash-player.exe path\to\movie.swf
+.\target\release\modular-flash-player.exe --plugin resources\extensions\adobeflash\pepflashplayer64.dll movie.swf
+```
+
+Without `--plugin`, the first DLL found under `resources/extensions/*/` is used.
+Plugin binaries are not committed (`resources/` is git-ignored).
+
+Debugging: `--probe` runs headless and exits after the first non-blank frame
+(`MFP_DUMP_BMP=out.bmp` saves it); `MFP_TRACE=1` logs every PPB call.
+
+## Status
+
+Working: sandbox launch, plugin load/init with both Adobe Flash and CleanFlash,
+URLLoader via the broker, Graphics2D rendering to the window, input events.
+
+TODO: audio playback in the broker (samples already cross the pipe), HTTP(S) in the
+broker, persistent storage via broker-duplicated handles (Flash_File_ModuleLocal),
+fullscreen, clipboard through a broker prompt, text input/IME, cursors,
+Flash_MessageLoop, Graphics3D (Stage3D), win32k lockdown, LPAC.

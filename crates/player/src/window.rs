@@ -1,6 +1,6 @@
 //! Minimal Win32 window: blits the worker's framebuffer and forwards input.
 
-use crate::broker::{serve_url, Shared};
+use crate::broker::Shared;
 use mfp_common::*;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -83,22 +83,7 @@ fn drain(hwnd: HWND) {
                     st.frame = (width, height);
                     unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
-                WorkerToHost::UrlRequest { id, url, .. } => {
-                    match serve_url(&st.base, &url) {
-                        Ok(data) => {
-                            st.shared.send(&HostToWorker::UrlResponse { id, status: 200, final_url: url, headers: String::new(), total: data.len() as i64 });
-                            for c in data.chunks(256 * 1024) {
-                                st.shared.send(&HostToWorker::UrlData { id, data: c.to_vec() });
-                            }
-                            st.shared.send(&HostToWorker::UrlEnd { id, error: 0 });
-                        }
-                        Err(e) => {
-                            eprintln!("[broker] denied/failed URL {url} ({e})");
-                            st.shared.send(&HostToWorker::UrlResponse { id, status: 404, final_url: url, headers: String::new(), total: 0 });
-                            st.shared.send(&HostToWorker::UrlEnd { id, error: e });
-                        }
-                    }
-                }
+                WorkerToHost::UrlRequest { id, url, .. } => crate::broker::handle_url_request(&st.shared, &st.base, id, url),
                 WorkerToHost::Exited(c) => {
                     st.code = c;
                     unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };

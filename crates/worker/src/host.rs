@@ -61,6 +61,7 @@ pub fn run() -> i32 {
     let _ = SHM.set(view.Value as usize);
 
     std::panic::set_hook(Box::new(|info| log(format!("PANIC: {info}"))));
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_handler)) };
 
     let (tx, rx) = mpsc::channel::<Event>();
     std::thread::spawn(move || loop {
@@ -98,4 +99,27 @@ pub fn load_library(path: &str) -> Result<*mut c_void, u32> {
 pub fn symbol(h: *mut c_void, name: &str) -> Option<*const c_void> {
     let c = CString::new(name).unwrap();
     unsafe { GetProcAddress(h, c.as_ptr() as *const u8).map(|f| f as *const c_void) }
+}
+
+/// Reports fatal exceptions to the broker before the process dies.
+unsafe extern "system" fn crash_handler(info: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+    let rec = &*(*info).ExceptionRecord;
+    let code = rec.ExceptionCode as u32;
+    // Ignore benign/first-chance codes (C++ exceptions, debug prints, etc.).
+    let fatal = matches!(code, 0xC0000005 | 0xC000001D | 0xC0000094 | 0xC00000FD | 0xC0000409 | 0xC000008C | 0xC0000096 | 0xC0000025);
+    if fatal {
+        let addr = rec.ExceptionAddress as usize;
+        let mut hm = std::ptr::null_mut();
+        let mut name = String::from("?");
+        let mut base = 0usize;
+        if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, addr as *const u16, &mut hm) != 0 {
+            let mut buf = [0u16; 260];
+            let n = GetModuleFileNameW(hm, buf.as_mut_ptr(), 260) as usize;
+            name = String::from_utf16_lossy(&buf[..n]);
+            base = hm as usize;
+        }
+        let extra = if rec.NumberParameters >= 2 { format!(" info=[{:#x},{:#x}]", rec.ExceptionInformation[0], rec.ExceptionInformation[1]) } else { String::new() };
+        log(format!("FATAL exception {code:#010x} at {addr:#x} ({name}+{:#x}){extra}", addr.wrapping_sub(base)));
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH
 }
