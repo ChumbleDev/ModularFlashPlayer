@@ -63,6 +63,9 @@ pub fn run() -> i32 {
     std::panic::set_hook(Box::new(|info| log(format!("PANIC: {info}"))));
     unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_handler)) };
 
+    if std::env::var_os("MFP_SELFTEST").is_some() {
+        selftest();
+    }
     let (tx, rx) = mpsc::channel::<Event>();
     std::thread::spawn(move || loop {
         match read_msg::<HostToWorker, _>(&mut input) {
@@ -122,4 +125,17 @@ unsafe extern "system" fn crash_handler(info: *mut windows_sys::Win32::System::D
         log(format!("FATAL exception {code:#010x} at {addr:#x} ({name}+{:#x}){extra}", addr.wrapping_sub(base)));
     }
     0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Reports what the sandbox actually blocks (run with MFP_SELFTEST=1 --probe).
+fn selftest() {
+    use std::net::{SocketAddr, TcpStream};
+    let user_file = std::env::var("MFP_SELFTEST").unwrap_or_default();
+    let r = |ok: bool| if ok { "ALLOWED (!)" } else { "blocked" };
+    log(format!("[selftest] read user file {user_file}: {}", r(File::open(&user_file).is_ok())));
+    log(format!("[selftest] write C:/Windows/mfp.tmp: {}", r(std::fs::write("C:/Windows/mfp.tmp", b"x").is_ok())));
+    log(format!("[selftest] write user profile: {}", r(std::env::var("USERPROFILE").ok().map_or(false, |p| std::fs::write(format!("{p}/mfp_selftest.tmp"), b"x").is_ok()))));
+    let addr: SocketAddr = "1.1.1.1:80".parse().unwrap();
+    log(format!("[selftest] tcp connect 1.1.1.1:80: {}", r(TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)).is_ok())));
+    log(format!("[selftest] spawn cmd.exe: {}", r(std::process::Command::new("C:/Windows/System32/cmd.exe").arg("/c").arg("exit").spawn().is_ok())));
 }

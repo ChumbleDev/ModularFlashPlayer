@@ -17,7 +17,22 @@ use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 pub struct Shared {
     pub shm: *mut u8,
-    pub out: Mutex<File>,
+    pub out: Arc<Mutex<File>>,
+}
+
+/// Cloneable sender used by helper threads.
+pub struct OutSender(Arc<Mutex<File>>);
+impl OutSender {
+    pub fn send(&self, m: &HostToWorker) {
+        if let Ok(mut f) = self.0.lock() {
+            let _ = write_msg(&mut *f, m);
+        }
+    }
+}
+impl Shared {
+    pub fn out_clone(&self) -> OutSender {
+        OutSender(self.out.clone())
+    }
 }
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
@@ -83,7 +98,7 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
     }
     let shared = Arc::new(Shared {
         shm: shm.Value as *mut u8,
-        out: Mutex::new(unsafe { File::from_raw_handle(h2w_w as RawHandle) }),
+        out: Arc::new(Mutex::new(unsafe { File::from_raw_handle(h2w_w as RawHandle) })),
     });
     let mut from_worker = unsafe { File::from_raw_handle(w2h_r as RawHandle) };
 
@@ -117,7 +132,7 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
                     code = c;
                     break;
                 }
-                Ok(WorkerToHost::UrlRequest { id, url, .. }) => handle_url_request(&shared, &swf_base(&swf_url), id, url),
+                Ok(WorkerToHost::UrlRequest { id, method, url, headers, body }) => handle_url_request(&shared, &swf_base(&swf_url), id, method, url, headers, body),
                 Ok(WorkerToHost::Frame { width, height }) => {
                     let px = unsafe { std::slice::from_raw_parts(shared.shm, (width * height * 4) as usize) };
                     let c = ((height / 2) * width + width / 2) as usize * 4;
@@ -165,7 +180,94 @@ fn swf_base(url: &str) -> Option<PathBuf> {
 
 /// Broker-side policy for a worker URL request. Local files are only served
 /// from the SWF's own directory tree; http(s) is fetched by the broker.
-pub fn serve_url(base: &Option<PathBuf>, url: &str) -> Result<Vec<u8>, i32> {
+pub struct UrlReply {
+    pub status: i32,
+    pub headers: String,
+    pub data: Vec<u8>,
+}
+
+pub static ALLOW_PRIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn is_public(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr::*;
+    match ip {
+        V4(a) => {
+            let o = a.octets();
+            !(a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || a.is_broadcast() || a.is_documentation()
+                || (o[0] == 100 && (o[1] & 0xC0) == 64) || o[0] == 0 || o[0] >= 224)
+        }
+        V6(a) => {
+            if let Some(v4) = a.to_ipv4_mapped() {
+                return is_public(V4(v4));
+            }
+            let s = a.segments();
+            !(a.is_loopback() || a.is_unspecified() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || a.is_multicast())
+        }
+    }
+}
+
+/// DNS resolver that refuses loopback/private/link-local targets, so a SWF from the
+/// internet cannot probe the user's LAN (checked at connect time, so no rebinding gap).
+struct PublicOnly;
+impl ureq::Resolver for PublicOnly {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        use std::net::ToSocketAddrs;
+        let allow = ALLOW_PRIVATE.load(std::sync::atomic::Ordering::Relaxed);
+        let v: Vec<_> = netloc.to_socket_addrs()?.filter(|a| allow || is_public(a.ip())).collect();
+        if v.is_empty() {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "blocked by sandbox network policy"))
+        } else {
+            Ok(v)
+        }
+    }
+}
+
+fn fetch_http(method: &str, url: &str, headers: &str, body: &[u8]) -> Result<UrlReply, i32> {
+    let agent = ureq::AgentBuilder::new()
+        .resolver(PublicOnly)
+        .redirects(5)
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(120))
+        .build();
+    if !matches!(method, "GET" | "POST" | "HEAD") {
+        return Err(-12);
+    }
+    let mut req = agent.request(method, url);
+    for line in headers.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            let k = k.trim();
+            // Hop-by-hop / identity headers stay under broker control.
+            if !["host", "content-length", "connection", "cookie", "authorization"].contains(&k.to_lowercase().as_str()) {
+                req = req.set(k, v.trim());
+            }
+        }
+    }
+    let resp = match if body.is_empty() && method != "POST" { req.call() } else { req.send_bytes(body) } {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(_) => return Err(-2),
+    };
+    let status = resp.status() as i32;
+    let mut headers = String::new();
+    for n in resp.headers_names() {
+        if let Some(v) = resp.header(&n) {
+            headers.push_str(&format!("{n}: {v}
+"));
+        }
+    }
+    let mut data = Vec::new();
+    resp.into_reader().take(512 << 20).read_to_end(&mut data).map_err(|_| -2)?;
+    Ok(UrlReply { status, headers, data })
+}
+
+pub fn serve_url(base: &Option<PathBuf>, method: &str, url: &str, headers: &str, body: &[u8]) -> Result<UrlReply, i32> {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return fetch_http(method, url, headers, body);
+    }
+    serve_file(base, url).map(|data| UrlReply { status: 200, headers: String::new(), data })
+}
+
+fn serve_file(base: &Option<PathBuf>, url: &str) -> Result<Vec<u8>, i32> {
     if let Some(path) = url.strip_prefix("file:///") {
         let path = percent_decode(path);
         let canon = std::fs::canonicalize(&path).map_err(|_| -100)?;
@@ -216,19 +318,24 @@ fn write_bmp(path: &str, w: u32, h: u32, px: &[u8]) {
     let _ = std::fs::write(path, v);
 }
 
-pub fn handle_url_request(shared: &Shared, base: &Option<PathBuf>, id: u32, url: String) {
-    match serve_url(base, &url) {
-        Ok(data) => {
-            shared.send(&HostToWorker::UrlResponse { id, status: 200, final_url: url, headers: String::new(), total: data.len() as i64 });
-            for c in data.chunks(256 * 1024) {
-                shared.send(&HostToWorker::UrlData { id, data: c.to_vec() });
+pub fn handle_url_request(shared: &Shared, base: &Option<PathBuf>, id: u32, method: String, url: String, headers: String, body: Vec<u8>) {
+    // Serve off-thread so a slow server never freezes the window.
+    let shared_tx = shared.out_clone();
+    let base = base.clone();
+    std::thread::spawn(move || {
+        match serve_url(&base, &method, &url, &headers, &body) {
+            Ok(r) => {
+                shared_tx.send(&HostToWorker::UrlResponse { id, status: r.status, final_url: url, headers: r.headers, total: r.data.len() as i64 });
+                for c in r.data.chunks(256 * 1024) {
+                    shared_tx.send(&HostToWorker::UrlData { id, data: c.to_vec() });
+                }
+                shared_tx.send(&HostToWorker::UrlEnd { id, error: 0 });
             }
-            shared.send(&HostToWorker::UrlEnd { id, error: 0 });
+            Err(e) => {
+                eprintln!("[broker] denied/failed URL {url} ({e})");
+                shared_tx.send(&HostToWorker::UrlResponse { id, status: 404, final_url: url, headers: String::new(), total: 0 });
+                shared_tx.send(&HostToWorker::UrlEnd { id, error: e });
+            }
         }
-        Err(e) => {
-            eprintln!("[broker] denied/failed URL {url} ({e})");
-            shared.send(&HostToWorker::UrlResponse { id, status: 404, final_url: url, headers: String::new(), total: 0 });
-            shared.send(&HostToWorker::UrlEnd { id, error: e });
-        }
-    }
+    });
 }

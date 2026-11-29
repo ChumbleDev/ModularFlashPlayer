@@ -42,6 +42,14 @@ cargo build --release
 Without `--plugin`, the first DLL found under `resources/extensions/*/` is used.
 Plugin binaries are not committed (`resources/` is git-ignored).
 
+Network policy: `http(s)://` is fetched by the broker, which refuses loopback, LAN
+and link-local addresses unless `--allow-private-network` is given (checked at DNS
+resolution time, so redirects/rebinding cannot bypass it).
+
+Verify the sandbox yourself: `MFP_SELFTEST=<some user file> modular-flash-player --probe x.swf`
+makes the worker try to read that file, write to the profile and `C:\Windows`, open a
+socket and spawn a process, and reports what was blocked.
+
 Debugging: `--probe` runs headless and exits after the first non-blank frame
 (`MFP_DUMP_BMP=out.bmp` saves it); `MFP_TRACE=1` logs every PPB call.
 
@@ -50,7 +58,9 @@ Debugging: `--probe` runs headless and exits after the first non-blank frame
 Working: sandbox launch, plugin load/init with both Adobe Flash and CleanFlash,
 URLLoader via the broker, Graphics2D rendering to the window, input events.
 
-TODO: audio playback in the broker (samples already cross the pipe), HTTP(S) in the
-broker, persistent storage via broker-duplicated handles (Flash_File_ModuleLocal),
+Audio is shipped over the pipe and played by the broker via waveOut (written, but only
+smoke-tested without a sound-producing SWF).
+
+TODO: persistent storage via broker-duplicated handles (Flash_File_ModuleLocal),
 fullscreen, clipboard through a broker prompt, text input/IME, cursors,
 Flash_MessageLoop, Graphics3D (Stage3D), win32k lockdown, LPAC.

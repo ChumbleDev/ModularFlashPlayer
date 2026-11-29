@@ -23,6 +23,7 @@ struct State {
     base: Option<PathBuf>,
     frame: (u32, u32),
     code: i32,
+    audio: crate::audio::Player,
 }
 thread_local! { static ST: RefCell<Option<State>> = RefCell::new(None); }
 
@@ -59,7 +60,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<WorkerToHost>, w: u32, h: u32, base
         let mut r = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
         AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, 0);
         let title: Vec<u16> = "Modular Flash Player\0".encode_utf16().collect();
-        ST.with(|s| *s.borrow_mut() = Some(State { shared, rx, base, frame: (0, 0), code: 0 }));
+        ST.with(|s| *s.borrow_mut() = Some(State { shared, rx, base, frame: (0, 0), code: 0, audio: crate::audio::Player::new() }));
         let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), hi, null());
         HWND_G.store(hwnd as isize, Ordering::Relaxed);
         wake();
@@ -83,7 +84,8 @@ fn drain(hwnd: HWND) {
                     st.frame = (width, height);
                     unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
-                WorkerToHost::UrlRequest { id, url, .. } => crate::broker::handle_url_request(&st.shared, &st.base, id, url),
+                WorkerToHost::UrlRequest { id, method, url, headers, body } => crate::broker::handle_url_request(&st.shared, &st.base, id, method, url, headers, body),
+                WorkerToHost::Audio { rate, data } => st.audio.play(rate, &data),
                 WorkerToHost::Exited(c) => {
                     st.code = c;
                     unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };

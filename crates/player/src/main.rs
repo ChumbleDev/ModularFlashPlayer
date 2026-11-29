@@ -1,3 +1,4 @@
+mod audio;
 mod broker;
 mod sandbox;
 mod window;
@@ -53,6 +54,7 @@ fn main() {
             "--win32k-lockdown" => opts.win32k_lockdown = true,
             "--no-appcontainer" => opts.appcontainer = false,
             "--probe" => probe = true,
+            "--allow-private-network" => broker::ALLOW_PRIVATE.store(true, std::sync::atomic::Ordering::Relaxed),
             "-h" | "--help" => usage(),
             _ if swf.is_none() => swf = Some(a),
             _ => usage(),
