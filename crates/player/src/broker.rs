@@ -128,9 +128,45 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
 
     let code = if probe {
         let code;
-        let mut frames = 0u32;
+        let mut frames = 0u32; let t0 = std::time::Instant::now();
+        // MFP_PROBE_SCRIPT="frame:action,..." with actions m@x@y (move), c@x@y (click),
+        // k@vk (key press), s@path (save frame as BMP); the probe ends after the last one.
+        let script: Vec<(u32, String)> = std::env::var("MFP_PROBE_SCRIPT").map(|v| v.split(',').filter_map(|e| { let (f, a) = e.split_once(':')?; Some((f.parse().ok()?, a.to_string())) }).collect()).unwrap_or_default();
+        let last = script.iter().map(|e| e.0).max();
+        // MFP_PROBE_TIME="seconds:action,..." runs the same actions on a wall-clock timer, which
+        // keeps working when the plugin stops producing frames.
+        if let Ok(v) = std::env::var("MFP_PROBE_TIME") {
+            let items: Vec<(f64, String)> = v.split(',').filter_map(|e| { let (t, a) = e.split_once(':')?; Some((t.parse().ok()?, a.to_string())) }).collect();
+            let tx = shared.out_clone();
+            let shm = shared.shm as usize;
+            std::thread::spawn(move || {
+                let t0 = std::time::Instant::now();
+                for (t, a) in items {
+                    let due = std::time::Duration::from_secs_f64(t);
+                    if let Some(d) = due.checked_sub(t0.elapsed()) { std::thread::sleep(d); }
+                    let p: Vec<&str> = a.split('@').collect();
+                    let n = |i: usize| p.get(i).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                    match p[0] {
+                        "m" => tx.send(&HostToWorker::Mouse { kind: MouseKind::Move, x: n(1), y: n(2), button: 0, modifiers: 0 }),
+                        "c" => for k in [MouseKind::Move, MouseKind::Down, MouseKind::Up] { tx.send(&HostToWorker::Mouse { kind: k, x: n(1), y: n(2), button: 0, modifiers: 0 }) },
+                        "k" => { tx.send(&HostToWorker::Key { down: true, vk: n(1) as u32, modifiers: 0 }); tx.send(&HostToWorker::Key { down: false, vk: n(1) as u32, modifiers: 0 }); }
+                        "t" => for ch in p[1].chars() {
+                            let vk = ch.to_ascii_uppercase() as u32;
+                            tx.send(&HostToWorker::Key { down: true, vk, modifiers: 0 });
+                            tx.send(&HostToWorker::Char { text: ch.to_string(), modifiers: 0 });
+                            tx.send(&HostToWorker::Key { down: false, vk, modifiers: 0 });
+                        },
+                        "s" => { let px = unsafe { std::slice::from_raw_parts(shm as *const u8, 800 * 600 * 4) }; write_bmp(p[1], 800, 600, px); }
+                        _ => {}
+                    }
+                    println!("[probe] t={t}s: {a}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                std::process::exit(0);
+            });
+        }
         loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            match rx.recv_timeout(std::time::Duration::from_secs(if std::env::var_os("MFP_PROBE_TIME").is_some() { 600 } else { 20 })) {
                 Ok(WorkerToHost::Log(s)) => println!("[worker] {s}"),
                 Ok(WorkerToHost::Exited(c)) => {
                     code = c;
@@ -141,8 +177,40 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
                 Ok(WorkerToHost::Frame { width, height }) => {
                     let px = unsafe { std::slice::from_raw_parts(shared.shm, (width * height * 4) as usize) };
                     let c = ((height / 2) * width + width / 2) as usize * 4;
-                    if frames % 20 == 0 || std::env::var_os("MFP_PROBE_FRAMES").is_none() { println!("[probe] frame #{frames} {width}x{height}, centre BGRA = {:?}", &px[c..c + 4]); }
+                    if frames % 20 == 0 || std::env::var_os("MFP_PROBE_FRAMES").is_none() { println!("[probe] t={:?} frame #{frames} {width}x{height}, centre BGRA = {:?}", t0.elapsed(), &px[c..c + 4]); }
                     frames += 1;
+                    if std::env::var_os("MFP_PROBE_TIME").is_some() { continue; }
+                    if let Some(last) = last {
+                        for (f, a) in script.iter().filter(|e| e.0 == frames) {
+                            let p: Vec<&str> = a.split('@').collect();
+                            let n = |i: usize| p.get(i).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                            match p[0] {
+                                "m" => shared.send(&HostToWorker::Mouse { kind: MouseKind::Move, x: n(1), y: n(2), button: 0, modifiers: 0 }),
+                                "c" => {
+                                    shared.send(&HostToWorker::Mouse { kind: MouseKind::Move, x: n(1), y: n(2), button: 0, modifiers: 0 });
+                                    shared.send(&HostToWorker::Mouse { kind: MouseKind::Down, x: n(1), y: n(2), button: 0, modifiers: 0 });
+                                    shared.send(&HostToWorker::Mouse { kind: MouseKind::Up, x: n(1), y: n(2), button: 0, modifiers: 0 });
+                                }
+                                "k" => {
+                                    shared.send(&HostToWorker::Key { down: true, vk: n(1) as u32, modifiers: 0 });
+                                    shared.send(&HostToWorker::Key { down: false, vk: n(1) as u32, modifiers: 0 });
+                                }
+                                "t" => {
+                                    for ch in p[1].chars() {
+                                        let vk = ch.to_ascii_uppercase() as u32;
+                                        shared.send(&HostToWorker::Key { down: true, vk, modifiers: 0 });
+                                        shared.send(&HostToWorker::Char { text: ch.to_string(), modifiers: 0 });
+                                        shared.send(&HostToWorker::Key { down: false, vk, modifiers: 0 });
+                                    }
+                                }
+                                "s" => write_bmp(p[1], width, height, px),
+                                _ => {}
+                            }
+                            println!("[probe] frame {f}: {a}");
+                        }
+                        if frames >= last { code = 0; break; }
+                        continue;
+                    }
                     let want: Option<u32> = std::env::var("MFP_PROBE_FRAMES").ok().and_then(|v| v.parse().ok());
                     if want.map_or(px[c..c + 4] == [255, 255, 255, 255], |n| frames < n) { continue; }
                     if let Ok(path) = std::env::var("MFP_DUMP_BMP") {

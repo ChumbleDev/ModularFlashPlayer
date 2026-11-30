@@ -317,10 +317,10 @@ unsafe extern "C" fn g_flush(g: PpResource, cb: Cb) -> i32 { tr("g_flush");
                     let sx1 = (src.x + src.w).min(*iw);
                     let sy1 = (src.y + src.h).min(*ih);
                     for sy in sy0..sy1 {
-                        let dy = y + (sy - src.y);
+                        let dy = y + sy;
                         if dy < 0 || dy >= h { continue; }
                         for sx in sx0..sx1 {
-                            let dx = x + (sx - src.x);
+                            let dx = x + sx;
                             if dx < 0 || dx >= w { continue; }
                             let si = ((sy * iw + sx) * 4) as usize;
                             let di = ((dy * w + dx) * 4) as usize;

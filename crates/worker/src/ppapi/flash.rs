@@ -18,16 +18,18 @@ pub fn lookup(name: &str) -> *const c_void {
     match name {
         "PPB_AudioConfig;1.1" => &AUDIOCONFIG as *const _ as _,
         "PPB_Audio;1.1" => &AUDIO as *const _ as _,
+        "PPB_Audio;1.0" => &AUDIO10 as *const _ as _,
         "PPB_Memory(Dev);0.1" => &MEMORY as *const _ as _,
         "PPB_URLUtil(Dev);0.7" => &URLUTIL as *const _ as _,
         "PPB_FlashFullscreen;1.0" => &FULLSCREEN as *const _ as _,
         "PPB_Flash_Clipboard;5.1" => &CLIPBOARD as *const _ as _,
         "PPB_Flash_File_ModuleLocal;3" => super::files::table(),
+        "PPB_BrowserFont_Trusted;1.0" => &BROWSERFONT as *const _ as _,
         "PPB_CursorControl(Dev);0.4" => &CURSORCTL as *const _ as _,
         "PPB_Flash;13.0" => &FLASH as *const _ as _,
         // Present so the plugin initialises, but every entry fails/returns 0.
         // Device-ish features (mic, camera, file chooser, raw sockets, fonts) stay unavailable.
-        "PPB_AudioInput(Dev);0.4" | "PPB_AudioInput(Dev);0.3" | "PPB_BrowserFont_Trusted;1.0" | "PPB_Buffer(Dev);0.4"
+        "PPB_AudioInput(Dev);0.4" | "PPB_AudioInput(Dev);0.3" | "PPB_Buffer(Dev);0.4"
         | "PPB_CharSet(Dev);0.4" | "PPB_Crypto(Dev);0.1" | "PPB_FileChooser(Dev);0.6"
         | "PPB_FileChooserTrusted;0.6" | "PPB_FileRef;1.2" | "PPB_Flash_File_FileRef;2" 
         | "PPB_Flash_FontFile;0.2" | "PPB_Flash_Menu;0.2" | "PPB_IMEInputEvent(Dev);0.2" | "PPB_NetAddress_Private;1.1"
@@ -51,13 +53,13 @@ struct AudioConfigI {
     frames: unsafe extern "C" fn(PpResource) -> u32,
     recommend_rate: unsafe extern "C" fn(PpInstance) -> u32,
 }
-unsafe extern "C" fn ac_create(_i: PpInstance, rate: u32, frames: u32) -> PpResource { tr("ac_create");
+unsafe extern "C" fn ac_create(_i: PpInstance, rate: u32, frames: u32) -> PpResource { tr("ac_create"); log(format!("[audio] AudioConfig.Create rate={rate} frames={frames}"));
     if !(rate == 44100 || rate == 48000) || !(64..=32768).contains(&frames) {
         return 0;
     }
     st().add(Res::AudioConfig { rate, frames })
 }
-unsafe extern "C" fn ac_recommend(_i: PpInstance, _rate: u32, req: u32) -> u32 { tr("ac_recommend"); req.clamp(512, 4096) }
+unsafe extern "C" fn ac_recommend(_i: PpInstance, rate: u32, req: u32) -> u32 { tr("ac_recommend"); log(format!("[audio] RecommendFrames rate={rate} req={req}")); req.clamp(512, 4096) }
 unsafe extern "C" fn ac_is(r: PpResource) -> PpBool { tr("ac_is"); matches!(st().res.get(&r), Some((Res::AudioConfig { .. }, _))) as i32 }
 unsafe extern "C" fn ac_rate(r: PpResource) -> u32 { tr("ac_rate"); if let Some((Res::AudioConfig { rate, .. }, _)) = st().res.get(&r) { *rate } else { 0 } }
 unsafe extern "C" fn ac_frames(r: PpResource) -> u32 { tr("ac_frames"); if let Some((Res::AudioConfig { frames, .. }, _)) = st().res.get(&r) { *frames } else { 0 } }
@@ -81,12 +83,16 @@ pub struct AudioState {
     pub cb: AudioCb,
     pub user: usize,
     pub run: Arc<AtomicBool>,
+    /// PPB_Audio;1.0 callbacks take (buffer, size, user_data) with no latency argument.
+    pub v10: bool,
 }
-unsafe extern "C" fn au_create(_i: PpInstance, cfg: PpResource, cb: Option<AudioCb>, user: *mut c_void) -> PpResource { tr("au_create");
+unsafe extern "C" fn au_create(i: PpInstance, cfg: PpResource, cb: Option<AudioCb>, user: *mut c_void) -> PpResource { au_make(i, cfg, cb, user, false) }
+unsafe extern "C" fn au_create10(i: PpInstance, cfg: PpResource, cb: Option<AudioCb>, user: *mut c_void) -> PpResource { au_make(i, cfg, cb, user, true) }
+unsafe fn au_make(_i: PpInstance, cfg: PpResource, cb: Option<AudioCb>, user: *mut c_void, v10: bool) -> PpResource { tr("au_create");
     let Some(cb) = cb else { return 0 };
     let mut s = st();
     let (rate, frames) = match s.res.get(&cfg) { Some((Res::AudioConfig { rate, frames }, _)) => (*rate, *frames), _ => return 0 };
-    s.add(Res::Audio(AudioState { cfg, rate, frames, cb, user: user as usize, run: Arc::new(AtomicBool::new(false)) }))
+    s.add(Res::Audio(AudioState { cfg, rate, frames, cb, user: user as usize, run: Arc::new(AtomicBool::new(false)), v10 }))
 }
 unsafe extern "C" fn au_is(r: PpResource) -> PpBool { tr("au_is"); matches!(st().res.get(&r), Some((Res::Audio(_), _))) as i32 }
 unsafe extern "C" fn au_config(r: PpResource) -> PpResource { tr("au_config");
@@ -96,21 +102,39 @@ unsafe extern "C" fn au_config(r: PpResource) -> PpResource { tr("au_config");
     c
 }
 unsafe extern "C" fn au_start(r: PpResource) -> PpBool { tr("au_start");
-    let (rate, frames, cb, user, run) = match st().res.get(&r) {
-        Some((Res::Audio(a), _)) => (a.rate, a.frames, a.cb, a.user, a.run.clone()),
+    let (rate, frames, cb, user, run, v10) = match st().res.get(&r) {
+        Some((Res::Audio(a), _)) => (a.rate, a.frames, a.cb, a.user, a.run.clone(), a.v10),
         _ => return 0,
     };
     if run.swap(true, Ordering::SeqCst) {
         return 1;
     }
     std::thread::spawn(move || {
+        super::AUDIO_TID.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Relaxed);
+        // A real device takes a while to spin up; Flash is not ready for callbacks the instant
+        // StartPlayback is entered.
+        std::thread::sleep(Duration::from_millis(100));
         let bytes = frames as usize * 4;
         let mut buf = vec![0u8; bytes];
         let period = Duration::from_secs_f64(frames as f64 / rate as f64);
         let mut next = Instant::now();
         while run.load(Ordering::SeqCst) {
             buf.fill(0);
-            unsafe { cb(buf.as_mut_ptr() as *mut c_void, bytes as u32, 0.0, user as *mut c_void) };
+            if std::env::var_os("MFP_AUDIO_LOG").is_some() { log(format!("[audio] cb enter ({bytes} bytes)")); }
+            unsafe {
+                if v10 {
+                    let f: unsafe extern "C" fn(*mut c_void, u32, *mut c_void) = std::mem::transmute(cb);
+                    f(buf.as_mut_ptr() as *mut c_void, bytes as u32, user as *mut c_void);
+                } else {
+                    cb(buf.as_mut_ptr() as *mut c_void, bytes as u32, 0.0, user as *mut c_void);
+                }
+            }
+            if std::env::var_os("MFP_AUDIO_LOG").is_some() { log(String::from("[audio] cb return")); }
+            if std::env::var_os("MFP_AUDIO_LOG").is_some() {
+                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let n = N.fetch_add(1, Ordering::Relaxed);
+                if n % 50 == 0 { log(format!("[audio] buf#{n} nonzero={}", buf.iter().filter(|b| **b != 0).count())); }
+            }
             send(WorkerToHost::Audio { rate, data: buf.clone() });
             next += period;
             let now = Instant::now();
@@ -130,6 +154,7 @@ unsafe extern "C" fn au_stop(r: PpResource) -> PpBool { tr("au_stop");
     }
     0
 }
+static AUDIO10: AudioI = AudioI { create: au_create10, is_audio: au_is, config: au_config, start: au_start, stop: au_stop };
 static AUDIO: AudioI = AudioI { create: au_create, is_audio: au_is, config: au_config, start: au_start, stop: au_stop };
 
 // ------------------------------------------------------------------ memory
@@ -285,6 +310,30 @@ unsafe extern "C" fn uu_doc(_i: PpInstance, c: *mut c_void) -> PpVar { tr("uu_do
     str_var(&u)
 }
 static URLUTIL: UrlUtilI = UrlUtilI { canonicalize: uu_canon, resolve_url: uu_resolve, resolve_doc: uu_resolve_doc, same_origin: uu_same_origin, can_request: uu_can_request, can_access: uu_can_access, doc_url: uu_doc, plugin_url: uu_doc, referrer_url: uu_doc };
+
+// ------------------------------------------------------------------ browser fonts (none available)
+
+#[repr(C)]
+struct BrowserFontI {
+    families: unsafe extern "C" fn(PpInstance) -> PpVar,
+    create: unsafe extern "C" fn(PpInstance, *const c_void) -> PpResource,
+    is_font: unsafe extern "C" fn(PpResource) -> PpBool,
+    describe: unsafe extern "C" fn(PpResource, *mut c_void, *mut c_void) -> PpBool,
+    draw: unsafe extern "C" fn(PpResource, PpResource, *const c_void, *const PpPoint, u32, *const PpRect, PpBool) -> PpBool,
+    measure: unsafe extern "C" fn(PpResource, *const c_void) -> i32,
+    char_offset: unsafe extern "C" fn(PpResource, *const c_void, i32) -> u32,
+    pixel_offset: unsafe extern "C" fn(PpResource, *const c_void, u32) -> i32,
+}
+// families returns a 16-byte PP_Var, so it must write through the hidden return pointer.
+unsafe extern "C" fn bf_families(_i: PpInstance) -> PpVar { tr("bf_families"); str_var("") }
+unsafe extern "C" fn bf_create(_i: PpInstance, _d: *const c_void) -> PpResource { tr("bf_create"); 0 }
+unsafe extern "C" fn bf_is(_r: PpResource) -> PpBool { tr("bf_is"); 0 }
+unsafe extern "C" fn bf_describe(_r: PpResource, _d: *mut c_void, _m: *mut c_void) -> PpBool { tr("bf_describe"); 0 }
+unsafe extern "C" fn bf_draw(_r: PpResource, _i: PpResource, _t: *const c_void, _p: *const PpPoint, _c: u32, _clip: *const PpRect, _o: PpBool) -> PpBool { tr("bf_draw"); 0 }
+unsafe extern "C" fn bf_measure(_r: PpResource, _t: *const c_void) -> i32 { tr("bf_measure"); -1 }
+unsafe extern "C" fn bf_char_off(_r: PpResource, _t: *const c_void, _x: i32) -> u32 { tr("bf_char_off"); 0 }
+unsafe extern "C" fn bf_pix_off(_r: PpResource, _t: *const c_void, _c: u32) -> i32 { tr("bf_pix_off"); -1 }
+static BROWSERFONT: BrowserFontI = BrowserFontI { families: bf_families, create: bf_create, is_font: bf_is, describe: bf_describe, draw: bf_draw, measure: bf_measure, char_offset: bf_char_off, pixel_offset: bf_pix_off };
 
 // ------------------------------------------------------------------ cursor control
 

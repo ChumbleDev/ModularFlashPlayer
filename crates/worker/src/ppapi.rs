@@ -206,6 +206,7 @@ pub fn run_plugin(path: &str, swf: &str, w: u32, h: u32, params: Vec<(String, St
     };
     let Some(init) = symbol(lib, "PPP_InitializeModule") else { log("no PPP_InitializeModule"); return 11 };
     let Some(getif) = symbol(lib, "PPP_GetInterface") else { log("no PPP_GetInterface"); return 12 };
+    if let Some(secs) = std::env::var("MFP_SAMPLE").ok().and_then(|v| v.parse::<u64>().ok()) { start_sampler(lib as usize, secs); }
     let init: unsafe extern "C" fn(i32, GetInterface) -> i32 = unsafe { std::mem::transmute(init) };
     let getif: unsafe extern "C" fn(*const c_char) -> *const c_void = unsafe { std::mem::transmute(getif) };
     let r = unsafe { init(1, ifaces::get_browser_interface) };
@@ -382,4 +383,40 @@ pub fn tr(name: &str) {
     if *ON.get_or_init(|| std::env::var_os("MFP_TRACE").is_some()) {
         log(format!("[trace] {name}"));
     }
+}
+
+pub static AUDIO_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Debug aid (MFP_SAMPLE=<start_secs>): samples the main thread's instruction pointer and
+/// the plugin return addresses on its stack, then logs the busiest offsets.
+fn start_sampler(module: usize, start_secs: u64) {
+    use windows_sys::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT};
+    use windows_sys::Win32::System::Threading::*;
+    let main_tid = unsafe { GetCurrentThreadId() };
+    std::thread::spawn(move || unsafe {
+        std::thread::sleep(Duration::from_secs(start_secs));
+        let tid = if std::env::var_os("MFP_SAMPLE_AUDIO").is_some() { AUDIO_TID.load(Ordering::Relaxed) } else { main_tid };
+        let h = OpenThread(0x0002 | 0x0008 | 0x0040, 0, tid);
+        let mut rips: HashMap<usize, u32> = HashMap::new();
+        let mut rets: HashMap<usize, u32> = HashMap::new();
+        let mut ctx: Box<CONTEXT> = Box::new(std::mem::zeroed());
+        let size = 0x2000000usize; // plugin image size upper bound for the "is in module" test
+        for _ in 0..600 {
+            std::thread::sleep(Duration::from_millis(5));
+            if SuspendThread(h) == u32::MAX { continue; }
+            ctx.ContextFlags = 0x10001f; // CONTEXT_ALL (amd64)
+            if GetThreadContext(h, &mut *ctx) != 0 {
+                *rips.entry((ctx.Rip as usize).wrapping_sub(module)).or_default() += 1;
+                let sp = ctx.Rsp as *const usize;
+                let mut n = 0;
+                for i in 0..256 {
+                    let v = std::ptr::read_volatile(sp.add(i));
+                    if v >= module && v < module + size { *rets.entry(v - module).or_default() += 1; n += 1; if n >= 12 { break; } }
+                }
+            }
+            ResumeThread(h);
+        }
+        let top = |m: &HashMap<usize, u32>| { let mut v: Vec<_> = m.iter().collect(); v.sort_by(|a, b| b.1.cmp(a.1)); v.into_iter().take(14).map(|(k, c)| format!("{k:#x}:{c}")).collect::<Vec<_>>().join(" ") };
+        log(format!("[sample] rip: {}", top(&rips)));
+        log(format!("[sample] stack: {}", top(&rets)));
+    });
 }
