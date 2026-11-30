@@ -39,7 +39,12 @@ cargo build --release
 .\target\release\modular-flash-player.exe --plugin resources\extensions\adobeflash\pepflashplayer64.dll movie.swf
 ```
 
-Without `--plugin`, the first DLL found under `resources/extensions/*/` is used.
+Plugins are managed from **Settings > Manage Plugins...** in the player window (list, Add..., Set active,
+Remove). Each imported DLL is copied to `%LOCALAPPDATA%\ModularFlashPlayer\Plugins\<version>\`, named after
+the file version in the DLL; a second copy of the same version goes to `<version>_2`, then `_3`, ... The active
+plugin is used on the next start (the dialog offers to restart). Plugin choice order: `--plugin`, the active
+plugin, then the first DLL under `resources/extensions/*/`. With nothing installed the dialog opens on startup.
+Scriptable: `--add-plugin <dll>` and `--list-plugins`.
 Plugin binaries are not committed (`resources/` is git-ignored).
 
 Network policy: `http(s)://` is fetched by the broker, which refuses loopback, LAN

@@ -15,6 +15,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 static HWND_G: AtomicIsize = AtomicIsize::new(0);
+static MENU: AtomicIsize = AtomicIsize::new(0);
+/// Set when the user changed the active plugin and chose to restart; main relaunches after exit.
+pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const ID_MANAGE_PLUGINS: usize = 100;
 const WM_WORKER: u32 = WM_APP + 1;
 
 struct State {
@@ -60,10 +64,15 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<WorkerToHost>, w: u32, h: u32, base
         };
         RegisterClassW(&wc);
         let mut r = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-        AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, 0);
+        AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, 1);
+        let bar = CreateMenu();
+        let settings = CreatePopupMenu();
+        AppendMenuW(settings, MF_STRING, ID_MANAGE_PLUGINS, "Manage Plugins...\0".encode_utf16().collect::<Vec<u16>>().as_ptr());
+        AppendMenuW(bar, MF_POPUP, settings as usize, "Settings\0".encode_utf16().collect::<Vec<u16>>().as_ptr());
+        MENU.store(bar as isize, Ordering::Relaxed);
         let title: Vec<u16> = "Modular Flash Player\0".encode_utf16().collect();
         ST.with(|s| *s.borrow_mut() = Some(State { shared, rx, base, frame: (0, 0), code: 0, audio: crate::audio::Player::new(), cursor: LoadCursorW(null_mut(), IDC_ARROW), fs: None }));
-        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), hi, null());
+        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), bar, hi, null());
         HWND_G.store(hwnd as isize, Ordering::Relaxed);
         send(HostToWorker::Fullscreen { on: false, screen_w: (GetSystemMetrics(SM_CXSCREEN) as u32).min(MAX_W), screen_h: (GetSystemMetrics(SM_CYSCREEN) as u32).min(MAX_H) });
         wake();
@@ -145,12 +154,14 @@ fn apply_fullscreen(hwnd: HWND, on: bool) {
             let (sw, sh) = (((r.right - r.left) as u32).min(MAX_W), ((r.bottom - r.top) as u32).min(MAX_H));
             ST.with(|s| if let Some(st) = s.borrow_mut().as_mut() { st.fs = Some((style, rc)); });
             send(HostToWorker::Fullscreen { on: true, screen_w: sw, screen_h: sh });
+            SetMenu(hwnd, null_mut());
             SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW) as i32);
             SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
         } else if let Some((style, rc)) = cur {
             ST.with(|s| if let Some(st) = s.borrow_mut().as_mut() { st.fs = None; });
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32);
             send(HostToWorker::Fullscreen { on: false, screen_w: sw.min(MAX_W), screen_h: sh.min(MAX_H) });
+            SetMenu(hwnd, MENU.load(Ordering::Relaxed) as _);
             SetWindowLongW(hwnd, GWL_STYLE, style as i32);
             SetWindowPos(hwnd, null_mut(), rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
         }
@@ -171,6 +182,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_WORKER => {
             drain(hwnd);
             if let Some(on) = FS_REQ.with(|r| r.take()) { apply_fullscreen(hwnd, on); }
+            0
+        }
+        WM_COMMAND if (wp & 0xffff) == ID_MANAGE_PLUGINS => {
+            if crate::plugins_ui::manage(hwnd) {
+                let q = "The plugin list changed. Restart the player now to use the active plugin?\0".encode_utf16().collect::<Vec<u16>>();
+                let t = "Plugins\0".encode_utf16().collect::<Vec<u16>>();
+                if MessageBoxW(hwnd, q.as_ptr(), t.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES {
+                    RESTART.store(true, Ordering::Relaxed);
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            }
+            SetFocus(hwnd);
             0
         }
         WM_PAINT => {
