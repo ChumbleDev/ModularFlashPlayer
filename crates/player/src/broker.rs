@@ -150,6 +150,23 @@ pub fn run(plugin: &Path, swf: &str, w: u32, h: u32, opts: &sandbox::Options, pr
                         "m" => tx.send(&HostToWorker::Mouse { kind: MouseKind::Move, x: n(1), y: n(2), button: 0, modifiers: 0 }),
                         "c" => for k in [MouseKind::Move, MouseKind::Down, MouseKind::Up] { tx.send(&HostToWorker::Mouse { kind: k, x: n(1), y: n(2), button: 0, modifiers: 0 }) },
                         "k" => { tx.send(&HostToWorker::Key { down: true, vk: n(1) as u32, modifiers: 0 }); tx.send(&HostToWorker::Key { down: false, vk: n(1) as u32, modifiers: 0 }); }
+                        // d@x1@y1@x2@y2: press at (x1,y1), glide to (x2,y2) in 12 steps, release.
+                        "d" => {
+                            let ms = |k: MouseKind, x: i32, y: i32| tx.send(&HostToWorker::Mouse { kind: k, x, y, button: 0, modifiers: 0 });
+                            ms(MouseKind::Move, n(1), n(2));
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            ms(MouseKind::Down, n(1), n(2));
+                            for i in 1..=12 {
+                                std::thread::sleep(std::time::Duration::from_millis(40));
+                                ms(MouseKind::Move, n(1) + (n(3) - n(1)) * i / 12, n(2) + (n(4) - n(2)) * i / 12);
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            ms(MouseKind::Up, n(3), n(4));
+                        }
+                        "D" => tx.send(&HostToWorker::Mouse { kind: MouseKind::Down, x: n(1), y: n(2), button: 0, modifiers: 0 }),
+                        "U" => tx.send(&HostToWorker::Mouse { kind: MouseKind::Up, x: n(1), y: n(2), button: 0, modifiers: 0 }),
+                        "kd" => tx.send(&HostToWorker::Key { down: true, vk: n(1) as u32, modifiers: 0 }),
+                        "ku" => tx.send(&HostToWorker::Key { down: false, vk: n(1) as u32, modifiers: 0 }),
                         "t" => for ch in p[1].chars() {
                             let vk = ch.to_ascii_uppercase() as u32;
                             tx.send(&HostToWorker::Key { down: true, vk, modifiers: 0 });

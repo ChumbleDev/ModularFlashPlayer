@@ -84,7 +84,7 @@ slots (SharedObjects persist), intro with streamed audio, and the in-game screen
 
 Headless input for testing: `MFP_PROBE_TIME="sec:action,..." modular-flash-player --probe ...`
 where an action is `m@x@y` (move), `c@x@y` (click), `k@vk` (key), `t@text` (typed text) or
-`s@file.bmp` (save the frame). Other debug env vars: `MFP_AUDIO_LOG`, `MFP_SAMPLE`.
+`s@file.bmp` (save the frame), `d@x1@y1@x2@y2` (drag), `D@x@y` / `U@x@y` (mouse down/up) or `kd@vk` / `ku@vk` (hold/release a key). Other debug env vars: `MFP_AUDIO_LOG`, `MFP_SAMPLE`.
 
 TODO: clipboard through a broker prompt, text input/IME, custom cursors,
 Flash_MessageLoop, Graphics3D (Stage3D), win32k lockdown, LPAC.
