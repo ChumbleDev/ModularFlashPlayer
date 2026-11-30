@@ -79,7 +79,12 @@ cursor (custom cursor images are not forwarded; they fall back to the arrow).
 Fullscreen: `PPB_FlashFullscreen` asks the broker, which makes the window borderless over its
 monitor and sends the worker a state message plus a resize. Esc leaves fullscreen.
 
-`resources/swfs/papaspizzeria_v2.swf` loads and renders its menu on the Adobe plugin.
+`resources/swfs/papaspizzeria_v2.swf` runs end to end on both plugins: preloader, menu, save
+slots (SharedObjects persist), intro with streamed audio, and the in-game screen.
+
+Headless input for testing: `MFP_PROBE_TIME="sec:action,..." modular-flash-player --probe ...`
+where an action is `m@x@y` (move), `c@x@y` (click), `k@vk` (key), `t@text` (typed text) or
+`s@file.bmp` (save the frame). Other debug env vars: `MFP_AUDIO_LOG`, `MFP_SAMPLE`.
 
 TODO: clipboard through a broker prompt, text input/IME, custom cursors,
 Flash_MessageLoop, Graphics3D (Stage3D), win32k lockdown, LPAC.
