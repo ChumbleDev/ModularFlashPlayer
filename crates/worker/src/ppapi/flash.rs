@@ -9,6 +9,7 @@ use super::types::*;
 use super::*;
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
+use super::{FULLSCREEN_ON, SCREEN_H, SCREEN_W};
 use std::sync::Arc;
 
 type Cb = PpCompletionCallback;
@@ -22,11 +23,12 @@ pub fn lookup(name: &str) -> *const c_void {
         "PPB_FlashFullscreen;1.0" => &FULLSCREEN as *const _ as _,
         "PPB_Flash_Clipboard;5.1" => &CLIPBOARD as *const _ as _,
         "PPB_Flash_File_ModuleLocal;3" => super::files::table(),
+        "PPB_CursorControl(Dev);0.4" => &CURSORCTL as *const _ as _,
         "PPB_Flash;13.0" => &FLASH as *const _ as _,
         // Present so the plugin initialises, but every entry fails/returns 0.
         // Device-ish features (mic, camera, file chooser, raw sockets, fonts) stay unavailable.
         "PPB_AudioInput(Dev);0.4" | "PPB_AudioInput(Dev);0.3" | "PPB_BrowserFont_Trusted;1.0" | "PPB_Buffer(Dev);0.4"
-        | "PPB_CharSet(Dev);0.4" | "PPB_Crypto(Dev);0.1" | "PPB_CursorControl(Dev);0.4" | "PPB_FileChooser(Dev);0.6"
+        | "PPB_CharSet(Dev);0.4" | "PPB_Crypto(Dev);0.1" | "PPB_FileChooser(Dev);0.6"
         | "PPB_FileChooserTrusted;0.6" | "PPB_FileRef;1.2" | "PPB_Flash_File_FileRef;2" 
         | "PPB_Flash_FontFile;0.2" | "PPB_Flash_Menu;0.2" | "PPB_IMEInputEvent(Dev);0.2" | "PPB_NetAddress_Private;1.1"
         | "PPB_TCPSocket_Private;0.5" | "PPB_UDPSocket_Private;0.4" | "PPB_TextInput(Dev);0.2" | "PPB_URLLoaderTrusted;0.3"
@@ -284,6 +286,25 @@ unsafe extern "C" fn uu_doc(_i: PpInstance, c: *mut c_void) -> PpVar { tr("uu_do
 }
 static URLUTIL: UrlUtilI = UrlUtilI { canonicalize: uu_canon, resolve_url: uu_resolve, resolve_doc: uu_resolve_doc, same_origin: uu_same_origin, can_request: uu_can_request, can_access: uu_can_access, doc_url: uu_doc, plugin_url: uu_doc, referrer_url: uu_doc };
 
+// ------------------------------------------------------------------ cursor control
+
+#[repr(C)]
+struct CursorCtlI {
+    set_cursor: unsafe extern "C" fn(PpInstance, i32, PpResource, *const PpPoint) -> PpBool,
+    lock_cursor: unsafe extern "C" fn(PpInstance) -> PpBool,
+    unlock_cursor: unsafe extern "C" fn(PpInstance) -> PpBool,
+    has_cursor_lock: unsafe extern "C" fn(PpInstance) -> PpBool,
+    can_lock_cursor: unsafe extern "C" fn(PpInstance) -> PpBool,
+}
+unsafe extern "C" fn cc_set(_i: PpInstance, ty: i32, _img: PpResource, _hot: *const PpPoint) -> PpBool { tr("cc_set");
+    // Custom cursor images (type -1) are not forwarded: the broker would have to
+    // build an HCURSOR from plugin-controlled pixels. Fall back to the arrow.
+    send(WorkerToHost::Cursor(ty));
+    1
+}
+unsafe extern "C" fn cc_no(_i: PpInstance) -> PpBool { tr("cc_no"); 0 }
+static CURSORCTL: CursorCtlI = CursorCtlI { set_cursor: cc_set, lock_cursor: cc_no, unlock_cursor: cc_no, has_cursor_lock: cc_no, can_lock_cursor: cc_no };
+
 // ------------------------------------------------------------------ fullscreen / clipboard
 
 #[repr(C)]
@@ -292,11 +313,15 @@ struct FullscreenI {
     set_fullscreen: unsafe extern "C" fn(PpInstance, PpBool) -> PpBool,
     screen_size: unsafe extern "C" fn(PpInstance, *mut PpSize) -> PpBool,
 }
-unsafe extern "C" fn fs_is(_i: PpInstance) -> PpBool { tr("fs_is"); 0 }
-unsafe extern "C" fn fs_set(_i: PpInstance, _f: PpBool) -> PpBool { tr("fs_set"); 0 } // TODO: ask the broker
-unsafe extern "C" fn fs_size(i: PpInstance, out: *mut PpSize) -> PpBool { tr("fs_size");
-    let (w, h) = st().inst.get(&i).map_or((800, 600), |x| (x.w, x.h));
-    *out = PpSize { w, h };
+unsafe extern "C" fn fs_is(_i: PpInstance) -> PpBool { tr("fs_is"); FULLSCREEN_ON.load(Ordering::Relaxed) as i32 }
+unsafe extern "C" fn fs_set(_i: PpInstance, f: PpBool) -> PpBool { tr("fs_set");
+    // The broker owns the window; it replies with Fullscreen{..} then a Resize.
+    if (f != 0) == FULLSCREEN_ON.load(Ordering::Relaxed) { return 0; }
+    send(WorkerToHost::SetFullscreen(f != 0));
+    1
+}
+unsafe extern "C" fn fs_size(_i: PpInstance, out: *mut PpSize) -> PpBool { tr("fs_size");
+    *out = PpSize { w: SCREEN_W.load(Ordering::Relaxed), h: SCREEN_H.load(Ordering::Relaxed) };
     1
 }
 static FULLSCREEN: FullscreenI = FullscreenI { is_fullscreen: fs_is, set_fullscreen: fs_set, screen_size: fs_size };

@@ -21,6 +21,8 @@ pub enum HostToWorker {
         params: Vec<(String, String)>,
     },
     Resize { width: u32, height: u32 },
+    /// Fullscreen state of the window plus the screen size (sent before the matching Resize).
+    Fullscreen { on: bool, screen_w: u32, screen_h: u32 },
     Mouse { kind: MouseKind, x: i32, y: i32, button: u8, modifiers: u32 },
     Wheel { dx: f32, dy: f32, x: i32, y: i32, modifiers: u32 },
     Key { down: bool, vk: u32, modifiers: u32 },
@@ -64,7 +66,10 @@ pub enum WorkerToHost {
     UrlClose { id: u32 },
     /// Persistent-storage request; paths are relative to the broker's private data dir.
     File { id: u32, op: FileOp },
-    Cursor(u32),
+    /// PP_CursorType_Dev value requested by the plugin.
+    Cursor(i32),
+    /// Plugin asks to enter/leave fullscreen.
+    SetFullscreen(bool),
     /// Interleaved stereo s16le audio from the plugin.
     Audio { rate: u32, data: Vec<u8> },
     Exited(i32),

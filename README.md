@@ -73,5 +73,13 @@ run 2 green. Passes on both Adobe Flash and CleanFlash.
 Audio is shipped over the pipe and played by the broker via waveOut (written, but only
 smoke-tested without a sound-producing SWF).
 
-fullscreen, clipboard through a broker prompt, text input/IME, cursors,
+Cursors: `PPB_CursorControl` forwards the cursor type to the broker, which maps it to a system
+cursor (custom cursor images are not forwarded; they fall back to the arrow).
+
+Fullscreen: `PPB_FlashFullscreen` asks the broker, which makes the window borderless over its
+monitor and sends the worker a state message plus a resize. Esc leaves fullscreen.
+
+`resources/swfs/papaspizzeria_v2.swf` loads and renders its menu on the Adobe plugin.
+
+TODO: clipboard through a broker prompt, text input/IME, custom cursors,
 Flash_MessageLoop, Graphics3D (Stage3D), win32k lockdown, LPAC.

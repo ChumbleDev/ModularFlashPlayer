@@ -268,6 +268,9 @@ pub fn run_plugin(path: &str, swf: &str, w: u32, h: u32, params: Vec<(String, St
 }
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+pub static FULLSCREEN_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static SCREEN_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1920);
+pub static SCREEN_H: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1080);
 pub static INPUT_IF: AtomicUsize = AtomicUsize::new(0);
 pub static INST_IF: AtomicUsize = AtomicUsize::new(0);
 
@@ -314,6 +317,11 @@ pub fn main_loop(inst: i32, until: Option<i32>) -> i32 {
 fn handle_msg(inst: i32, m: HostToWorker) {
     let ii = INST_IF.load(Ordering::Relaxed) as *const PppInstance;
     match m {
+        HostToWorker::Fullscreen { on, screen_w, screen_h } => {
+            FULLSCREEN_ON.store(on, Ordering::Relaxed);
+            SCREEN_W.store(screen_w as i32, Ordering::Relaxed);
+            SCREEN_H.store(screen_h as i32, Ordering::Relaxed);
+        }
         HostToWorker::Resize { width, height } => change_view(inst, width as i32, height as i32),
         HostToWorker::Focus(f) => unsafe { ((*ii).did_change_focus)(inst, f as i32) },
         HostToWorker::Mouse { kind, x, y, button, modifiers } => {

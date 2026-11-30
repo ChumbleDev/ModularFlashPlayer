@@ -405,10 +405,11 @@ unsafe extern "C" fn v_rect(r: PpResource, out: *mut PpRect) -> PpBool { tr("v_r
     if let Some((Res::View { rect }, _)) = st().res.get(&r) { *out = *rect; 1 } else { 0 }
 }
 unsafe extern "C" fn v_false(_r: PpResource) -> PpBool { tr("v_false"); 0 }
+unsafe extern "C" fn v_fs(_r: PpResource) -> PpBool { tr("v_fs"); super::FULLSCREEN_ON.load(std::sync::atomic::Ordering::Relaxed) as i32 }
 unsafe extern "C" fn v_true(_r: PpResource) -> PpBool { tr("v_true"); 1 }
 unsafe extern "C" fn v_scroll(_r: PpResource, out: *mut PpPoint) -> PpBool { tr("v_scroll"); *out = PpPoint::default(); 1 }
 unsafe extern "C" fn v_one(_r: PpResource) -> f32 { tr("v_one"); 1.0 }
-static VIEW: ViewI = ViewI { is_view: v_is, get_rect: v_rect, is_fullscreen: v_false, is_visible: v_true, is_page_visible: v_true, get_clip: v_rect, get_scroll: v_scroll, device_scale: v_one, css_scale: v_one };
+static VIEW: ViewI = ViewI { is_view: v_is, get_rect: v_rect, is_fullscreen: v_fs, is_visible: v_true, is_page_visible: v_true, get_clip: v_rect, get_scroll: v_scroll, device_scale: v_one, css_scale: v_one };
 
 // ------------------------------------------------------------------ URL request / response / loader
 
